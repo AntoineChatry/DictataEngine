@@ -102,7 +102,7 @@ the test double.
 
 ```toml
 [dependencies]
-dictata-engine = { git = "https://github.com/AntoineChatry/dictata-engine", features = ["parakeet"] }
+dictata-engine = { git = "https://github.com/AntoineChatry/dictataengine", features = ["parakeet"] }
 ```
 
 ### What each backend honours
