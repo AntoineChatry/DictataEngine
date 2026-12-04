@@ -35,6 +35,14 @@
 pub mod diarize;
 pub mod engines;
 pub mod error;
+#[cfg(any(
+    feature = "vad",
+    feature = "parakeet",
+    feature = "sensevoice",
+    feature = "moonshine",
+    feature = "zipformer"
+))]
+mod ort_env;
 #[cfg(feature = "vad")]
 pub mod pipeline;
 #[cfg(feature = "resample")]

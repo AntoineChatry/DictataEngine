@@ -20,14 +20,14 @@ thiserror = "2"
 whisper-rs = { version = "0.16.0", features = ["log_backend"], optional = true }
 
 # NVIDIA Parakeet backend (feature `parakeet`). Pulls `ort`/onnxruntime.
-parakeet-rs = { version = "0.3", optional = true }
+parakeet-rs = { version = "0.4.4", optional = true }
 
 # Shared Silero VAD (feature `vad`). ONNX Runtime is pulled DIRECTLY here, so the
 # VAD works even without Parakeet (whisper-only build). Version pinned to exactly
 # the one parakeet-rs uses: Cargo then unifies both onto a single ONNX Runtime
 # when both features are on. `download-binaries` provides the ort binary in a
 # vad-only build; `std` matches parakeet-rs.
-ort = { version = "=2.0.0-rc.13", default-features = false, features = [
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
     "std",
     "download-binaries",
     "copy-dylibs",
@@ -52,18 +52,20 @@ whisper = ["dep:whisper-rs"]
 # whisper on GPU via Vulkan (AMD/Windows). Requires the Vulkan SDK at build time.
 vulkan = ["whisper", "whisper-rs/vulkan"]
 # Parakeet on CPU (default ONNX Runtime execution provider).
-parakeet = ["dep:parakeet-rs"]
+parakeet = ["dep:parakeet-rs", "dep:ort"]
 # Parakeet accelerated via DirectML (AMD/Windows GPU). Automatic CPU fallback.
 parakeet-directml = ["parakeet", "parakeet-rs/directml"]
 # Optional pure-Rust helper to convert arbitrary-rate/multi-channel PCM to the
 # engine's mono 16 kHz contract (linear interpolation, no extra dependency).
 resample = []
 # Shared Silero VAD pre-filter, usable by ALL backends (not tied to a backend).
-# Pulls ONNX Runtime via `ort`; needs a Silero v5 ONNX model (user-provided).
+# Pulls ONNX Runtime via `ort`; needs a Silero v5 or v6 ONNX model (user-provided).
 vad = ["dep:ort"]
-# Speaker diarization ("who spoke when"), Parakeet-only. Wraps parakeet-rs'
-# Sortformer v2 (4 speakers). Additive: a standalone pass beside the trait, never
-# inside it. Needs a Sortformer ONNX model (user-provided).
+# Speaker diarization ("who spoke when"); implies `parakeet` (its spans can be
+# transcribed by any backend). Wraps parakeet-rs'
+# Sortformer runner with NVIDIA Nemotron-3 Diarization (up to 8 speakers; v2
+# exports are no longer accepted). Additive: a standalone pass beside the trait,
+# never inside it. Needs a Nemotron-3 Diarization ONNX model (user-provided).
 diarize = ["parakeet", "parakeet-rs/sortformer"]
 # SenseVoice multilingual ASR backend (feature `sensevoice`). Pulls ONNX Runtime
 # via `ort` directly (like `vad`) plus a pure-Rust FFT for its kaldi-fbank

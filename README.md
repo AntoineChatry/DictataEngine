@@ -76,9 +76,9 @@ reassigning a single `Box<dyn AsrEngine>` — see [`examples/switch.rs`](example
   reports through its native callbacks, Parakeet between its internal windows.
 - 🗣️ **Shared VAD** — an optional Silero voice-activity detector (feature `vad`) every backend
   can reuse to find speech regions and skip silence, independent of whisper.cpp's internal VAD.
-- 👥 **Speaker diarization** — an optional Sortformer pass (feature `diarize`, Parakeet-only)
-  that labels *who spoke when* as speaker-tagged time spans, beside the trait — compose it with
-  `transcribe` for speaker-attributed text.
+- 👥 **Speaker diarization** — an optional Nemotron-3 Diarization pass (feature `diarize`, which
+  also enables `parakeet`) that labels *who spoke when* as speaker-tagged time spans, beside the
+  trait — compose it with `transcribe` on any backend for speaker-attributed text.
 
 ---
 
@@ -94,7 +94,7 @@ reassigning a single `Box<dyn AsrEngine>` — see [`examples/switch.rs`](example
 | `sensevoice`        | SenseVoice CTC via `ort`       | ONNX Runtime (`ort`)      | CPU                         |
 | `moonshine`         | Moonshine (EN) via `ort`       | ONNX Runtime (`ort`)      | CPU                         |
 | `zipformer`         | Zipformer RNN-T via `ort`      | ONNX Runtime (`ort`)      | CPU                         |
-| `diarize`           | Sortformer diarization         | ONNX Runtime (`ort`)      | CPU                         |
+| `diarize`           | Nemotron-3 diarization         | `parakeet-rs`, ONNX Runtime (implies `parakeet`) | CPU  |
 
 Features are **additive** — build with `whisper` and `parakeet` at once if you want both.
 `MockEngine` is always available and needs no feature; it is the reference implementation and
@@ -103,6 +103,7 @@ the test double.
 ```toml
 [dependencies]
 dictata-engine = { git = "https://github.com/AntoineChatry/dictataengine", features = ["parakeet"] }
+# or pin a release: add `tag = "v0.3.0"` (or `tag = "v0.2.1"` to stay on the previous line)
 ```
 
 ### What each backend honours
@@ -146,6 +147,20 @@ Runtime binary; to use a system install, follow the [`ort` docs](https://ort.pyk
 `parakeet-directml` targets Windows and runs on any Direct3D 12 GPU (AMD/NVIDIA/Intel), falling
 back to CPU when no suitable device is present.
 
+### Shared ONNX Runtime environment (all `ort` features)
+Every `ort`-based feature (`parakeet`, `diarize`, `vad`, `sensevoice`, `moonshine`, `zipformer`)
+pins `ort = "=2.0.0-rc.15"` and creates the process's ONNX Runtime *environment* on the first
+model load, then keeps it for the process lifetime. Since rc.15, `ort` allows **only one
+environment per process**: whichever side builds a second one gets an error. So if your
+application also uses `ort` directly:
+
+- depend on exactly `ort = "=2.0.0-rc.15"` (another version will not resolve alongside ours);
+- do **not** build your own environment (`ort::init().build()`): if you do it first, the engine's
+  loaders fail with `AsrError::Load` whose message contains `onnx runtime environment:`; if the
+  engine loads first, your call fails instead.
+
+Sharing the engine's environment with your own `ort` sessions is **not supported** yet.
+
 > **Platform note.** Development and testing target Windows, but the CPU paths (`whisper`,
 > `parakeet`) are portable. The only Windows-specific code is the `MAX_PATH` guard in the
 > loaders and the DirectML feature.
@@ -180,8 +195,10 @@ otherwise make whisper.cpp `abort()` the process or poison Parakeet's feature ex
 
 Optional, behind the **`vad`** feature: a **Silero** VAD that any backend can share. Parakeet has
 no VAD of its own and whisper's is buried in whisper.cpp — this is the one detector both can use
-to locate speech and skip silence before transcribing. It pulls ONNX Runtime directly (pinned to
-the same `ort` as Parakeet, so a `parakeet` + `vad` build shares a single runtime).
+to locate speech and skip silence before transcribing. It pulls ONNX Runtime directly, pinned to
+the same `ort` version as Parakeet, so a `parakeet` + `vad` build links a single ONNX Runtime
+library (and, like every `ort` feature, uses the crate's shared environment — see
+[Shared ONNX Runtime environment](#shared-onnx-runtime-environment-all-ort-features)).
 
 ```rust
 # #[cfg(feature = "vad")]
@@ -222,8 +239,8 @@ println!("{}", result.text);
 # Ok(()) }
 ```
 
-Bring a **Silero v5** ONNX model (`silero_vad.onnx`, ~2 MB, from
-[snakers4/silero-vad](https://github.com/snakers4/silero-vad)) — not bundled, like the ASR
+Bring a **Silero v5 or v6** ONNX model (`silero_vad.onnx`, ~2 MB, from
+[snakers4/silero-vad](https://github.com/snakers4/silero-vad); v6 keeps the v5 interface) — not bundled, like the ASR
 models. `VadConfig` exposes the usual knobs (`threshold`, `min_speech_ms`, `min_silence_ms`,
 `speech_pad_ms`); the defaults match Silero's own reference.
 
@@ -231,18 +248,21 @@ models. `VadConfig` exposes the usual knobs (`threshold`, `min_speech_ms`, `min_
 
 ## Speaker diarization
 
-Optional, behind the **`diarize`** feature (Parakeet-only): *who spoke when*, as a standalone
-pass — deliberately **outside** the `AsrEngine` trait, since it produces speaker-labelled spans,
-not text. Like the shared VAD it lives beside the trait; compose the two — diarize to get the
-spans, then transcribe each — when you want speaker-attributed text. Backed by NVIDIA's streaming
-**Sortformer v2** (up to 4 speakers) through `parakeet-rs`, so it shares Parakeet's ONNX Runtime.
+Optional, behind the **`diarize`** feature: *who spoke when*, as a standalone pass —
+deliberately **outside** the `AsrEngine` trait, since it produces speaker-labelled spans, not
+text. Like the shared VAD it lives beside the trait; compose the two — diarize to get the spans,
+then transcribe each with **any** backend — when you want speaker-attributed text. It runs
+NVIDIA's **Nemotron-3 Diarization** (up to 8 speakers) through `parakeet-rs`, so enabling
+`diarize` also enables the `parakeet` feature and shares its ONNX Runtime. The model is a
+Streaming Sortformer v3, but this crate runs it **offline** over a whole buffer: there is no
+incremental/streaming diarization API.
 
 ```rust
 # #[cfg(feature = "diarize")]
 # fn demo(audio: &[f32]) -> Result<(), dictata_engine::AsrError> {
 use dictata_engine::diarize::{Diarizer, DiarizeConfig};
 
-let mut diarizer = Diarizer::load("models/sortformer_4spk_v2.onnx", DiarizeConfig::default())?;
+let mut diarizer = Diarizer::load("models/nemotron3_diar_v3.onnx", DiarizeConfig::default())?;
 for seg in diarizer.diarize(audio)? {        // sample indices into `audio`, end-exclusive
     let (start, end) = (seg.start, seg.end); // ÷ SAMPLE_RATE for seconds
     println!("speaker {} {start}..{end}", seg.speaker);
@@ -250,12 +270,36 @@ for seg in diarizer.diarize(audio)? {        // sample indices into `audio`, end
 # Ok(()) }
 ```
 
-Bring a **Sortformer v2** ONNX model (`diar_streaming_sortformer_4spk-v2`, from
-[nvidia/diar_streaming_sortformer_4spk-v2](https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2))
-— not bundled, like the ASR models. `DiarizeConfig` exposes the segmentation knobs (`onset`,
-`offset`, `min_speech_ms`, `min_gap_ms`); the defaults match NVIDIA's tuned CallHome preset. This
-offline pass is tuned for **turn-taking** speech (meetings, interviews, multi-speaker dictation),
-not heavy cross-talk.
+**Model.** Download the single file `nemotron3_diar_v3.onnx` (~400 MB, no companion files) from
+the `nemotron-3-diarization/` folder of the [altunenes/parakeet-rs](https://huggingface.co/altunenes/parakeet-rs)
+Hugging Face repo — [direct link](https://huggingface.co/altunenes/parakeet-rs/resolve/main/nemotron-3-diarization/nemotron3_diar_v3.onnx).
+Put it anywhere and pass its path to `Diarizer::load`; the local name is yours. It is an ONNX
+conversion of [nvidia/Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)
+(OpenMDW-1.1 license), made for `parakeet-rs`; NVIDIA's own files (`.nemo`, `.safetensors`,
+`.gguf`) are not ONNX and will not load. Not bundled, like the ASR models.
+
+**Output.** Speaker ids range over **0–7** (at most 8 distinct speakers). They are local to one
+`diarize` call: the same person may get a different id in another call.
+
+**Tuning.** `DiarizeConfig` exposes the segmentation knobs (`onset`, `offset`, `min_speech_ms`,
+`min_gap_ms`). The defaults are the post-processing thresholds NVIDIA tuned on the CallHome
+telephone-conversation benchmark for Sortformer v2; they have not been re-tuned for Nemotron-3,
+but spot checks on 2- and 3-speaker clips matched or beat Sortformer v2 with them. This pass is
+tuned for **turn-taking** speech (meetings, interviews, multi-speaker dictation), not heavy
+cross-talk.
+
+> **Upgrading from 0.2.x to 0.3.0.**
+> - **Diarization model.** Sortformer v2 (`diar_streaming_sortformer_4spk-v2`) exports are no
+>   longer accepted: `parakeet-rs` 0.4 dropped them, and `Diarizer::load` fails with
+>   `AsrError::Load` (the message mentions a "Sortformer v2 export"). Download the Nemotron-3
+>   file above instead.
+> - **Results, not signatures, change.** Types and function signatures are the same, but speaker
+>   ids now range 0–7 (was 0–3), so code that sizes palettes or arrays for 4 speakers must handle
+>   up to 8; segment boundaries also differ, since the model changed.
+> - **Apps that use `ort` themselves.** 0.3.0 pins `ort = "=2.0.0-rc.15"` and owns the process's
+>   only ONNX Runtime environment — see
+>   [Shared ONNX Runtime environment](#shared-onnx-runtime-environment-all-ort-features).
+> - To defer the migration, pin `tag = "v0.2.1"`.
 
 ---
 
@@ -388,8 +432,8 @@ cargo run --example zipformer_smoke --features zipformer -- models/sherpa-onnx-z
 # VAD-gated transcription — Silero in front of any backend (here Zipformer), speech only
 cargo run --example vad_transcribe --features "vad,zipformer" -- zipformer models/sherpa-onnx-zipformer-gigaspeech-2023-12-12 models/silero_vad.onnx audio.wav
 
-# Speaker diarization — who spoke when (Sortformer .onnx + WAV)
-cargo run --example diarize_smoke --features diarize -- models/diar_streaming_sortformer_4spk-v2.onnx audio.wav
+# Speaker diarization — who spoke when (Nemotron-3 Diarization .onnx + WAV)
+cargo run --example diarize_smoke --features diarize -- models/nemotron3_diar_v3.onnx audio.wav
 
 # Swap both backends behind one Box<dyn AsrEngine>, on the same audio
 cargo run --example switch --features "whisper parakeet" -- audio.wav models/ggml-tiny.bin models/parakeet-tdt-v3

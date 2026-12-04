@@ -65,6 +65,7 @@ impl ParakeetEngine {
             .clamp(1, 8);
 
         let exec = ExecutionConfig::new()
+            .with_environment(crate::ort_env::environment()?.clone())
             .with_execution_provider(select_provider(config.device))
             .with_intra_threads(n_threads as usize);
 

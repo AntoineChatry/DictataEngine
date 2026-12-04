@@ -1,19 +1,19 @@
 //! Manual smoke test of speaker diarization (feature `diarize`).
 //!
 //! Usage:
-//!   cargo run --example diarize_smoke --features diarize -- <sortformer.onnx> <audio.wav>
+//!   cargo run --example diarize_smoke --features diarize -- <diar.onnx> <audio.wav>
 //!
-//! `<sortformer.onnx>` is a parakeet-rs-format Sortformer v2 export (e.g.
-//! `diar_streaming_sortformer_4spk-v2.onnx` from the altunenes/parakeet-rs HF
-//! repo). `audio.wav` must be 16-bit mono PCM at 16 kHz. Prints the detected
-//! speaker turns; set `EXPECT_SPEAKERS` to assert on the distinct-speaker count.
+//! `<diar.onnx>` is the Nemotron-3 Diarization ONNX file made for parakeet-rs
+//! (`nemotron3_diar_v3.onnx`, in the `nemotron-3-diarization/` folder of the
+//! altunenes/parakeet-rs HF repo; Sortformer v2 exports are no longer accepted). `audio.wav` must be
+//! 16-bit mono PCM at 16 kHz. Prints the detected speaker turns; set `EXPECT_SPEAKERS` to assert on the distinct-speaker count.
 
 use dictata_engine::diarize::{DiarizeConfig, Diarizer};
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let model = args.next().expect("usage: <sortformer.onnx> <audio.wav>");
-    let wav = args.next().expect("usage: <sortformer.onnx> <audio.wav>");
+    let model = args.next().expect("usage: <diar.onnx> <audio.wav>");
+    let wav = args.next().expect("usage: <diar.onnx> <audio.wav>");
 
     let audio = read_wav_mono_16k_f32(&wav);
     println!(
@@ -23,7 +23,7 @@ fn main() {
     );
 
     let t0 = std::time::Instant::now();
-    let mut diarizer = Diarizer::load(&model, DiarizeConfig::default()).expect("loading Sortformer");
+    let mut diarizer = Diarizer::load(&model, DiarizeConfig::default()).expect("loading diarization model");
     println!("model loaded in {:.2} s", t0.elapsed().as_secs_f32());
 
     let t1 = std::time::Instant::now();
