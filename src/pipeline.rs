@@ -22,9 +22,8 @@
 //! several sub-second spans. Transcribed one by one, such a span carries too
 //! little context: a lone 0.4 s "ask" comes back as "Yes." on both whisper and
 //! Parakeet, and the tight edges clip word endings. So spans are padded by
-//! [`GROUP_PAD_MS`] and merged while the pause between them is under
-//! [`GROUP_MAX_GAP_MS`] and the group stays within [`GROUP_MAX_LEN_MS`] (whisper's
-//! 30 s window). Longer silences are still skipped.
+//! 100 ms and merged while the pause between them is under 1 s and the group
+//! stays within 30 s (whisper's window). Longer silences are still skipped.
 
 use crate::AsrEngine;
 use crate::error::AsrError;
