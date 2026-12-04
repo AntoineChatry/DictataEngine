@@ -63,7 +63,8 @@ reassigning a single `Box<dyn AsrEngine>` — see [`examples/switch.rs`](example
 - 🔌 **Runtime backend swap** — everything hides behind `Box<dyn AsrEngine>`.
 - 🧭 **Honest capabilities** — `engine.capabilities()` says what a backend actually honours,
   so the app can grey out unsupported options instead of guessing.
-- 🧱 **Stateless between calls** — one instance is safely shared between one-shot and streaming.
+- 🧱 **Stateless between calls** — an `AsrEngine` keeps no state, so one instance is safely
+  shared between one-shot use and pause-chunked dictation.
 - 🛡️ **Defensive input** — the audio buffer is sanitized (NaN/Inf → silence, clamped to range)
   before it reaches native code that could otherwise crash or produce garbage.
 - 🧠 **Bounded memory on long clips** — the Parakeet, SenseVoice and Moonshine paths window
@@ -79,6 +80,9 @@ reassigning a single `Box<dyn AsrEngine>` — see [`examples/switch.rs`](example
 - 👥 **Speaker diarization** — an optional Nemotron-3 Diarization pass (feature `diarize`, which
   also enables `parakeet`) that labels *who spoke when* as speaker-tagged time spans, beside the
   trait — compose it with `transcribe` on any backend for speaker-attributed text.
+- 🎙️ **Live streaming** — an optional `StreamingEngine` (feature `streaming`, which also
+  enables `parakeet`) fed audio as it is captured, returning text while the user speaks, on
+  NVIDIA's Nemotron streaming models (40 languages, ~0.7 s latency, faster than real time on CPU).
 
 ---
 
@@ -95,6 +99,7 @@ reassigning a single `Box<dyn AsrEngine>` — see [`examples/switch.rs`](example
 | `moonshine`         | Moonshine (EN) via `ort`       | ONNX Runtime (`ort`)      | CPU                         |
 | `zipformer`         | Zipformer RNN-T via `ort`      | ONNX Runtime (`ort`)      | CPU                         |
 | `diarize`           | Nemotron-3 diarization         | `parakeet-rs`, ONNX Runtime (implies `parakeet`) | CPU  |
+| `streaming`         | Nemotron streaming (live)      | `parakeet-rs`, ONNX Runtime (implies `parakeet`) | CPU  |
 
 Features are **additive** — build with `whisper` and `parakeet` at once if you want both.
 `MockEngine` is always available and needs no feature; it is the reference implementation and
@@ -103,7 +108,7 @@ the test double.
 ```toml
 [dependencies]
 dictata-engine = { git = "https://github.com/AntoineChatry/dictataengine", features = ["parakeet"] }
-# or pin a release: add `tag = "v0.3.0"` (or `tag = "v0.2.1"` to stay on the previous line)
+# or pin a release: add `tag = "v0.3.1"` (or `tag = "v0.2.1"` to stay on the previous line)
 ```
 
 ### What each backend honours
@@ -148,7 +153,7 @@ Runtime binary; to use a system install, follow the [`ort` docs](https://ort.pyk
 back to CPU when no suitable device is present.
 
 ### Shared ONNX Runtime environment (all `ort` features)
-Every `ort`-based feature (`parakeet`, `diarize`, `vad`, `sensevoice`, `moonshine`, `zipformer`)
+Every `ort`-based feature (`parakeet`, `diarize`, `streaming`, `vad`, `sensevoice`, `moonshine`, `zipformer`)
 pins `ort = "=2.0.0-rc.15"` and creates the process's ONNX Runtime *environment* on the first
 model load, then keeps it for the process lifetime. Since rc.15, `ort` allows **only one
 environment per process**: whichever side builds a second one gets an error. So if your
@@ -359,8 +364,22 @@ models/sherpa-onnx-zipformer-gigaspeech-2023-12-12/
 └── tokens.txt
 ```
 
+**Nemotron streaming** (feature `streaming`) — a **directory** exported for `parakeet-rs`, from
+the [altunenes/parakeet-rs](https://huggingface.co/altunenes/parakeet-rs) Hugging Face repo:
+`nemotron-3.5-asr-streaming-0.6b-onnx/` (40 languages, punctuation and casing) or
+`nemotron-speech-streaming-en-0.6b/` (English only, verbatim). Both weigh ~2.6 GB (fp32, no int8
+export) and need ~2.5 GB of RAM; NVIDIA's weights are under the OpenMDW-1.1 license.
+
+```
+models/nemotron-3.5-asr-streaming-0.6b-onnx/
+├── encoder.onnx
+├── encoder.onnx.data
+├── decoder_joint.onnx
+└── tokenizer.model
+```
+
 `EngineConfig::model_path` points at the **file** (whisper) or the **directory** (Parakeet,
-SenseVoice, Moonshine, Zipformer).
+SenseVoice, Moonshine, Zipformer, Nemotron streaming).
 
 ---
 
@@ -406,8 +425,36 @@ let engine: Box<dyn AsrEngine> = load_engine(EngineKind::Whisper, &config)?;
 
 ### Streaming
 
-The crate does not orchestrate streaming — it gives you the primitive. The caller cuts audio
-into chunks (e.g. on speech pauses) and calls `transcribe` per chunk. On a long **one-shot**
+Two ways to transcribe while the user speaks:
+
+- **Pause-chunked, any backend.** Cut the audio into chunks (e.g. on speech pauses, with the
+  shared VAD) and call `transcribe` per chunk. Text arrives once per chunk.
+- **Live, feature `streaming`.** A `StreamingEngine` keeps its decoder state between calls:
+  `push` it audio blocks of any size as they are captured, and it returns the text decoded so
+  far, mostly word by word. `finish` decodes the end of the utterance and readies the engine
+  for the next one. The backend is `NemotronEngine` (NVIDIA Nemotron streaming, 560 ms chunks,
+  ~0.7 s latency; about 0.2 × real time on a desktop CPU).
+
+```rust
+# #[cfg(feature = "streaming")]
+# fn demo(config: &dictata_engine::EngineConfig, blocks: Vec<Vec<f32>>) -> Result<(), dictata_engine::AsrError> {
+use dictata_engine::engines::NemotronEngine;
+use dictata_engine::streaming::StreamingEngine;
+
+let mut engine = NemotronEngine::load(config)?; // default_language: Some("fr"), or None = auto
+let mut text = String::new();
+for block in blocks {                           // e.g. 100 ms from the microphone
+    text.push_str(&engine.push(&block)?);       // show it now: the user sees words appear
+}
+text.push_str(&engine.finish()?);               // the user stopped: decode the last words
+println!("{}", text.trim());
+# Ok(()) }
+```
+
+Pieces carry their own leading spaces: append them as-is and trim the final text. Use one
+`StreamingEngine` per concurrent audio stream.
+
+On a long **one-shot**
 clip the Parakeet, SenseVoice and Moonshine backends also window internally (≤ 32 s per window,
 cutting on the lowest-energy point) and free each window between passes, so ONNX Runtime's arena
 stays bounded to a single window's peak instead of growing with the whole clip.
@@ -441,6 +488,9 @@ cargo run --example switch --features "whisper parakeet" -- audio.wav models/ggm
 # Live microphone: record between two Enter presses, then transcribe with BOTH backends
 # (uses the cpal dev-dependency; args optional)
 cargo run --example mic --features "whisper parakeet" -- models/ggml-tiny.bin models/parakeet-tdt-v3
+
+# Live dictation: text appears while you speak; Enter stops (model dir + optional language)
+cargo run --release --example mic_stream --features "streaming resample" -- models/nemotron-3.5-asr-streaming-0.6b-onnx fr
 ```
 
 ---
@@ -452,9 +502,21 @@ cargo test --features "whisper parakeet"
 ```
 
 Unit tests cover the trait, the `load_engine` factory, audio sanitizing, the Parakeet
-windowing math, and the VAD pipeline's segment placement (timeline shift vs. synthesized
-segment). They do **not** require a model — the model-dependent checks are the smoke examples
-above.
+windowing math, and the VAD pipeline's segment placement and span grouping. They do **not**
+require a model.
+
+Integration tests (`tests/integration.rs`) run real models on the JFK clip: whisper tiny,
+Parakeet TDT v3, Silero v5/v6, the VAD pipeline on both engines, and Nemotron streaming.
+
+```bash
+cargo test --release --test integration --features "whisper parakeet vad streaming"
+```
+
+They look for their files under `models/` (`jfk.wav`, `ggml-tiny.bin`,
+`silero-v5/silero_vad.onnx`, `silero-v6/silero_vad.onnx`, `parakeet-tdt-v3-int8/`,
+`nemotron35-stream/`; the exact layout is in the file header), or under the folder named by
+`DICTATA_TEST_MODELS`. A test whose model is missing is skipped with a note on stderr; set
+`DICTATA_REQUIRE_MODELS=1` to make it fail instead.
 
 ---
 
