@@ -20,6 +20,24 @@ use crate::types::{EngineCapabilities, EngineConfig, LanguageSupport};
 /// buffered audio through the encoder's look-ahead.
 const FLUSH_CHUNKS: usize = 2;
 
+/// Model files read ahead by [`warm_file_cache`] before ONNX Runtime opens them.
+const WARM_FILES: [&str; 2] = ["encoder.onnx.data", "decoder_joint.onnx"];
+
+/// Reads `path` once, sequentially, and discards the bytes, so that the OS file
+/// cache holds it when ONNX Runtime loads it.
+///
+/// ONNX Runtime pages the 2.4 GB `encoder.onnx.data` in through scattered small
+/// reads. On a hard disk that runs at a few MB/s (measured: 309 s to load from
+/// a SATA HDD) while one sequential pass reads the same file at full speed
+/// (~30 s there); on an SSD or a cached file it costs little. Best effort: a
+/// missing or unreadable file is left for the loader to report.
+fn warm_file_cache(path: &std::path::Path) {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else { return };
+    let mut buf = vec![0u8; 8 << 20];
+    while matches!(file.read(&mut buf), Ok(n) if n > 0) {}
+}
+
 /// Nemotron streaming backend. See [`StreamingEngine`].
 pub struct NemotronEngine {
     model: Nemotron,
@@ -66,6 +84,9 @@ impl NemotronEngine {
             .with_execution_provider(super::parakeet::select_provider(config.device))
             .with_intra_threads(n_threads);
 
+        for file in WARM_FILES {
+            warm_file_cache(&dir.join(file));
+        }
         let handle = NemotronHandle::from_pretrained(dir, Some(exec))
             .map_err(|e| AsrError::Load(format!("nemotron load: {e}")))?;
         let multilingual = handle.mode() == NemotronMode::Multilingual;
