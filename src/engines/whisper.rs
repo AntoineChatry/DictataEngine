@@ -214,6 +214,10 @@ impl AsrEngine for WhisperEngine {
         let n = self.state.full_n_segments();
         let mut text = String::new();
         let mut segments = Vec::new();
+        // In single-segment mode whisper.cpp reports the end of its 30 s window
+        // (always 30.00 s), not the end of the speech: clamp to the clip length
+        // so no segment claims time past the audio it was given.
+        let clip_secs = audio.len() as f32 / crate::types::SAMPLE_RATE as f32;
         for i in 0..n {
             if let Some(seg) = self.state.get_segment(i)
                 && let Ok(s) = seg.to_str_lossy()
@@ -222,10 +226,11 @@ impl AsrEngine for WhisperEngine {
                 // whisper timestamps are in centiseconds (100 = 1 s), already
                 // absolute (whisper.cpp windows internally and reports on the
                 // full input's timeline).
+                let end = (seg.end_timestamp() as f32 / 100.0).min(clip_secs);
                 segments.push(Segment {
                     text: s.trim().to_string(),
-                    start: seg.start_timestamp() as f32 / 100.0,
-                    end: seg.end_timestamp() as f32 / 100.0,
+                    start: (seg.start_timestamp() as f32 / 100.0).min(end),
+                    end,
                 });
             }
         }
