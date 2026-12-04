@@ -47,6 +47,8 @@ mod ort_env;
 pub mod pipeline;
 #[cfg(feature = "resample")]
 pub mod resample;
+#[cfg(feature = "streaming")]
+pub mod streaming;
 pub mod types;
 #[cfg(feature = "vad")]
 pub mod vad;

@@ -67,6 +67,12 @@ vad = ["dep:ort"]
 # exports are no longer accepted). Additive: a standalone pass beside the trait,
 # never inside it. Needs a Nemotron-3 Diarization ONNX model (user-provided).
 diarize = ["parakeet", "parakeet-rs/sortformer"]
+# Live (incremental) transcription: the `StreamingEngine` trait and its NVIDIA
+# Nemotron streaming backend (cache-aware FastConformer, 560 ms chunks). Implies
+# `parakeet` (same parakeet-rs runner, no extra dependency). Additive: beside the
+# batch `AsrEngine` trait, never inside it. Needs a Nemotron streaming ONNX export
+# (a directory with encoder.onnx(+.data) / decoder_joint.onnx / tokenizer.model).
+streaming = ["parakeet"]
 # SenseVoice multilingual ASR backend (feature `sensevoice`). Pulls ONNX Runtime
 # via `ort` directly (like `vad`) plus a pure-Rust FFT for its kaldi-fbank
 # front-end. Needs a sherpa-onnx SenseVoice export (a directory with model.onnx
@@ -111,3 +117,7 @@ required-features = ["vad"]
 [[example]]
 name = "diarize_smoke"
 required-features = ["diarize"]
+
+[[example]]
+name = "mic_stream"
+required-features = ["streaming", "resample"]

@@ -17,6 +17,11 @@ mod parakeet;
 #[cfg(feature = "parakeet")]
 pub use parakeet::ParakeetEngine;
 
+#[cfg(feature = "streaming")]
+mod nemotron;
+#[cfg(feature = "streaming")]
+pub use nemotron::NemotronEngine;
+
 #[cfg(feature = "sensevoice")]
 mod sensevoice;
 #[cfg(feature = "sensevoice")]

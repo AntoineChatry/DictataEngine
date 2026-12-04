@@ -186,7 +186,7 @@ impl AsrEngine for ParakeetEngine {
 /// `DirectML` is only nameable when the crate is built with the
 /// `parakeet-directml` feature (the `parakeet-rs` enum variant is itself gated);
 /// otherwise we stay on CPU.
-fn select_provider(device: DevicePreference) -> ExecutionProvider {
+pub(super) fn select_provider(device: DevicePreference) -> ExecutionProvider {
     match device {
         DevicePreference::Cpu => ExecutionProvider::Cpu,
         DevicePreference::Auto | DevicePreference::Gpu => {
