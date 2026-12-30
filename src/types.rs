@@ -33,6 +33,13 @@ pub struct TranscribeOptions {
     pub beam_size: i32,
     /// VAD model to apply before decoding (skip silence). Reserved for the
     /// one-shot path of backends with an internal VAD; leave `None` in streaming.
+    ///
+    /// For whisper.cpp this is the **ggml** Silero model (e.g.
+    /// `ggml-silero-v5.1.2.bin`), not the ONNX one of the `vad` feature. A path
+    /// that does not exist disables the VAD; an unreadable model fails the call
+    /// with [`AsrError::Load`](crate::AsrError::Load). The file is not otherwise
+    /// validated: a **truncated** download can make whisper.cpp crash or hang, so
+    /// check its size or hash before passing it.
     pub vad_model: Option<PathBuf>,
 }
 
