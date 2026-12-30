@@ -63,13 +63,14 @@ reassigning a single `Box<dyn AsrEngine>` — see [`examples/switch.rs`](example
 - 🔌 **Runtime backend swap** — everything hides behind `Box<dyn AsrEngine>`.
 - 🧭 **Honest capabilities** — `engine.capabilities()` says what a backend actually honours,
   so the app can grey out unsupported options instead of guessing.
-- 🧱 **Stateless between calls** — an `AsrEngine` keeps no state, so one instance is safely
-  shared between one-shot use and pause-chunked dictation.
+- 🧱 **Stateless between calls** — an `AsrEngine` carries no transcription state from one call
+  to the next (whisper.cpp only caches its VAD model), so one instance is safely shared between
+  one-shot use and pause-chunked dictation.
 - 🛡️ **Defensive input** — the audio buffer is sanitized (NaN/Inf → silence, clamped to range)
   before it reaches native code that could otherwise crash or produce garbage.
-- 🧠 **Bounded memory on long clips** — the Parakeet, SenseVoice and Moonshine paths window
-  internally (≤ 32 s per window, cut on the lowest-energy point) so ONNX Runtime's arena never
-  balloons on a multi-minute file.
+- 🧠 **Bounded memory on long clips** — the Parakeet, SenseVoice, Moonshine and Zipformer paths
+  window internally (≤ 32 s per window, cut on the lowest-energy point) so ONNX Runtime's arena
+  never balloons on a multi-minute file.
 - ⏱️ **Timestamps** — every result carries timed `segments` (seconds) for subtitles, alignment
   or click-to-seek; ignore them and read `text` when you only want the words.
 - 🛑 **Cancellable with progress** — pass a `TranscribeControl` to cancel a long transcription
@@ -122,10 +123,10 @@ dictata-engine = { git = "https://github.com/AntoineChatry/dictataengine", featu
 | Initial prompt            | ✅                 | ❌                     | ❌                  | ❌                  | ❌                      |
 | Beam search               | ✅                 | ❌                     | ❌                  | ❌                  | ❌                      |
 | Translate → English       | ✅                 | ❌                     | ❌                  | ❌                  | ❌                      |
-| Internal VAD              | ✅                 | ❌                     | ❌                  | ❌                  | ❌                      |
+| Internal VAD              | ✅ *(ggml Silero)* | ❌                     | ❌                  | ❌                  | ❌                      |
 | Word/segment timestamps   | ✅                 | ✅                     | ❌                  | ❌                  | ❌                      |
 | Detected language         | ✅                 | ❌                     | ✅                  | ✅ *(fixed EN)*     | ❌                      |
-| Cancellation + progress   | ✅ *(per step)*    | ✅ *(per ~30 s window)*| ✅ *(per call)*     | ✅ *(per token)*    | ✅ *(per encoder frame)*|
+| Cancellation + progress   | ✅ *(per step)*    | ✅ *(per ~30 s window)*| ✅ *(per call)*     | ✅ *(per token)*    | ✅ *(per ~30 s window)*|
 
 ---
 
@@ -204,6 +205,14 @@ to locate speech and skip silence before transcribing. It pulls ONNX Runtime dir
 the same `ort` version as Parakeet, so a `parakeet` + `vad` build links a single ONNX Runtime
 library (and, like every `ort` feature, uses the crate's shared environment — see
 [Shared ONNX Runtime environment](#shared-onnx-runtime-environment-all-ort-features)).
+
+> **whisper.cpp's internal VAD** is separate: set `TranscribeOptions::vad_model` to the **ggml**
+> Silero file (`ggml-silero-v5.1.2.bin` from
+> [ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad), not the ONNX one). Silences
+> longer than 3 s are dropped before decoding and timestamps stay on the original timeline; audio
+> with no speech returns an empty result. An unreadable model fails the call with
+> `AsrError::Load`. Do not combine it with `transcribe_with_vad`: the speech would go through two
+> detectors.
 
 ```rust
 # #[cfg(feature = "vad")]

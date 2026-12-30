@@ -14,6 +14,9 @@
 //! models/silero-v6/silero_vad.onnx    Silero VAD v6
 //! models/parakeet-tdt-v3-int8/        Parakeet TDT v3 (encoder/decoder_joint + vocab.txt)
 //! models/nemotron35-stream/           Nemotron 3.5 streaming (altunenes/parakeet-rs export)
+//! models/ggml-silero-v5.1.2.bin       Silero VAD for whisper.cpp (ggml-org/whisper-vad)
+//! models/zipformer-gigaspeech-int8/   int8 encoder/decoder/joiner + tokens.txt of
+//!                                     k2-fsa/sherpa-onnx-zipformer-gigaspeech-2023-12-12
 //! ```
 //!
 //! Run with the features of the backends to cover, e.g.
@@ -107,7 +110,7 @@ fn read_wav(path: &std::path::Path) -> Vec<f32> {
     panic!("chunk `data` not found in {}", path.display());
 }
 
-#[cfg(any(feature = "whisper", feature = "parakeet"))]
+#[cfg(any(feature = "whisper", feature = "parakeet", feature = "zipformer"))]
 fn load(kind: dictata_engine::EngineKind, path: PathBuf) -> Box<dyn dictata_engine::AsrEngine> {
     let config = dictata_engine::EngineConfig {
         model_path: path,
@@ -118,7 +121,7 @@ fn load(kind: dictata_engine::EngineKind, path: PathBuf) -> Box<dyn dictata_engi
     dictata_engine::load_engine(kind, &config).expect("loading engine")
 }
 
-#[cfg(any(feature = "whisper", feature = "parakeet"))]
+#[cfg(any(feature = "whisper", feature = "parakeet", feature = "zipformer"))]
 fn transcribe(
     engine: &mut dyn dictata_engine::AsrEngine,
     audio: &[f32],
@@ -155,6 +158,94 @@ fn parakeet_transcribes_jfk() {
     let out = transcribe(engine.as_mut(), &audio);
     assert_jfk_text(&out.text);
     assert_segments_in_clip(&out.segments, JFK_SECS);
+}
+
+/// Occurrences of the JFK phrase in `text` (normalized).
+fn jfk_count(text: &str) -> usize {
+    normalize(text).matches(JFK_PHRASE).count()
+}
+
+#[cfg(feature = "zipformer")]
+#[test]
+fn zipformer_transcribes_clips_past_its_encoder_limit() {
+    let (Some(wav), Some(dir)) = (model("jfk.wav"), model("zipformer-gigaspeech-int8")) else {
+        return;
+    };
+    let jfk = read_wav(&wav);
+    let mut engine = load(dictata_engine::EngineKind::Zipformer, dir);
+    // Regression: the encoder failed (Reshape node) past ~40 s, losing the whole
+    // transcript. 4 x JFK = 44 s, 12 x JFK = 132 s.
+    for reps in [1, 4, 12] {
+        let audio = jfk.repeat(reps);
+        let out = transcribe(engine.as_mut(), &audio);
+        let found = jfk_count(&out.text);
+        // A window cut can land inside one occurrence; all others must survive.
+        assert!(found + 1 >= reps && found >= 1, "{reps} x JFK -> {found}: {:?}", out.text);
+    }
+}
+
+#[cfg(feature = "whisper")]
+fn whisper_with_vad(audio: &[f32]) -> Option<dictata_engine::TranscriptionResult> {
+    let (Some(bin), Some(vad)) = (model("ggml-tiny.bin"), model("ggml-silero-v5.1.2.bin")) else {
+        return None;
+    };
+    let mut engine = load(dictata_engine::EngineKind::Whisper, bin);
+    let opts = dictata_engine::TranscribeOptions {
+        language: Some("en".into()),
+        vad_model: Some(vad),
+        ..Default::default()
+    };
+    let out = engine
+        .transcribe(audio, &opts, &dictata_engine::TranscribeControl::none())
+        .expect("transcription");
+    Some(out)
+}
+
+#[cfg(feature = "whisper")]
+#[test]
+fn whisper_vad_returns_nothing_on_silence() {
+    // Regression: the VAD flag was ignored by whisper_full_with_state.
+    let Some(out) = whisper_with_vad(&vec![0.0; 12 * 16_000]) else { return };
+    assert!(out.text.is_empty(), "{:?}", out.text);
+    assert!(out.segments.is_empty());
+}
+
+#[cfg(feature = "whisper")]
+#[test]
+fn whisper_vad_keeps_a_quiet_voice_and_maps_times_back() {
+    let Some(wav) = model("jfk.wav") else { return };
+    let jfk = read_wav(&wav);
+    let quiet: Vec<f32> = jfk.iter().map(|s| s * 0.05).collect();
+    // Loud JFK, 10 s of silence (dropped by the VAD), then quiet JFK.
+    let mut audio = jfk.clone();
+    audio.extend(std::iter::repeat_n(0.0, 10 * 16_000));
+    audio.extend_from_slice(&quiet);
+    let Some(out) = whisper_with_vad(&audio) else { return };
+    assert_eq!(jfk_count(&out.text), 2, "{:?}", out.text);
+    let clip = audio.len() as f32 / 16_000.0;
+    assert_segments_in_clip(&out.segments, clip);
+    // The second JFK starts at 21 s in the original clip, not at ~11 s.
+    let last = out.segments.last().unwrap();
+    assert!(last.end > 2.0 * JFK_SECS, "times not mapped back: {:?}", out.segments);
+
+    let Some(out) = whisper_with_vad(&quiet) else { return };
+    assert_jfk_text(&out.text);
+}
+
+#[cfg(feature = "whisper")]
+#[test]
+fn whisper_vad_rejects_an_invalid_model_file() {
+    let (Some(wav), Some(bin)) = (model("jfk.wav"), model("ggml-tiny.bin")) else { return };
+    let bogus = std::env::temp_dir().join("dictata-bogus-vad.bin");
+    std::fs::write(&bogus, b"not a ggml model").unwrap();
+    let mut engine = load(dictata_engine::EngineKind::Whisper, bin);
+    let opts = dictata_engine::TranscribeOptions {
+        vad_model: Some(bogus.clone()),
+        ..Default::default()
+    };
+    let res = engine.transcribe(&read_wav(&wav), &opts, &dictata_engine::TranscribeControl::none());
+    let _ = std::fs::remove_file(&bogus);
+    assert!(matches!(res, Err(dictata_engine::AsrError::Load(_))), "accepted a bogus VAD file");
 }
 
 #[cfg(feature = "vad")]
